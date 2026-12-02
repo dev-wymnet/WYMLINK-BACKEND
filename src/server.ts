@@ -28,6 +28,7 @@ import { updatesRoutes } from "./modules/updates/updates.routes.js";
 import { qrRoutes } from "./modules/qr/qr.routes.js";
 import { accountRoutes, adminBankingRoutes, payoutRoutes, transferRoutes } from "./modules/banking/banking.routes.js";
 import { adminCollectionsRoutes } from "./modules/admin/collections/collections.routes.js";
+import { cronRoutes } from "./modules/admin/collections/cron.routes.js";
 import { monetaWebhookRoutes } from "./modules/moneta/moneta.webhook.js";
 import { adminPromoRoutes, promoRoutes } from "./modules/promo/promo.routes.js";
 import { adminBusinessRoutes, businessRoutes } from "./modules/business/business.routes.js";
@@ -155,6 +156,8 @@ export function createServer(): Express {
   api.use("/payouts", payoutRoutes);
   api.use("/webhooks", monetaWebhookRoutes);
   api.use("/logos", logoRoutes);
+  // Vercel Cron (vercel.json): the daily automatic collection.
+  api.use("/internal/cron", cronRoutes);
 
   const admin = Router();
   admin.use("/auth", adminAuthRoutes);

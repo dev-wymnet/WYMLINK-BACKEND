@@ -3,8 +3,11 @@ import path from "node:path";
 import { pool } from "./pool.js";
 import { logger } from "../logger/logger.js";
 
-// Applies db/migrations/*.sql in name order, each once, each in its own
-// transaction. Applied files are recorded in public.wymlink_migrations.
+// Applies db/migrations/*.sql in name order, each once. Applied files are recorded in
+// public.wymlink_migrations. The whole run is ONE transaction holding a transaction-level
+// advisory lock, so it works through Supabase's transaction-mode pooler (pool.ts) and two
+// instances starting together never both apply a file: the second waits, then sees them done.
+// If any file fails, nothing from this run is kept.
 const MIGRATIONS_DIR = path.resolve(process.cwd(), "db/migrations");
 
 // Re-applied on every boot, so a table added by any migration is locked down too. The
@@ -48,8 +51,9 @@ export async function migrateLatest(): Promise<void> {
   logger.info("migrations_start");
   const client = await pool.connect();
   try {
-    // One runner at a time across instances.
-    await client.query("select pg_advisory_lock(hashtext('wymlink_migrations'))");
+    await client.query("begin");
+    // One runner at a time across instances; released at commit or rollback.
+    await client.query("select pg_advisory_xact_lock(hashtext('wymlink_migrations'))");
     await client.query(
       "create table if not exists public.wymlink_migrations (name text primary key, applied_at timestamptz not null default now())",
     );
@@ -60,24 +64,18 @@ export async function migrateLatest(): Promise<void> {
     for (const file of files) {
       if (done.has(file)) continue;
       const body = await readFile(path.join(MIGRATIONS_DIR, file), "utf8");
-      await client.query("begin");
-      try {
-        await client.query(body);
-        await client.query("insert into public.wymlink_migrations (name) values ($1)", [file]);
-        await client.query("commit");
-        logger.info({ file }, "migration_applied");
-      } catch (err) {
-        await client.query("rollback").catch(() => undefined);
-        throw err;
-      }
+      await client.query(body);
+      await client.query("insert into public.wymlink_migrations (name) values ($1)", [file]);
+      logger.info({ file }, "migration_applied");
     }
     await client.query(LOCKDOWN);
+    await client.query("commit");
     logger.info({ ms: Date.now() - started }, "migrations_complete");
   } catch (err) {
+    await client.query("rollback").catch(() => undefined);
     logger.error({ err }, "migrations_failed");
     throw err;
   } finally {
-    await client.query("select pg_advisory_unlock(hashtext('wymlink_migrations'))").catch(() => undefined);
     client.release();
   }
 }
